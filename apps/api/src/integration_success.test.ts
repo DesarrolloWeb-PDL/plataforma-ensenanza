@@ -14,16 +14,23 @@ vi.mock("./gamification/service", () => ({
   awardBadges: vi.fn(),
 }));
 
+vi.mock("./auth/authApiClient", async () => {
+  const { createFakeAuthApiClient } = await import("./auth/fakeAuthApiClient");
+  return createFakeAuthApiClient();
+});
+
 import { buildApp } from "./app";
 import { loadEnv } from "./env";
 import { createFakeDb } from "./fakeDb";
 import { tracks, levels, lessons, classes, enrollments } from "@plataforma/db";
+import * as authApiMock from "./auth/authApiClient";
 
 describe("api integration success paths", () => {
   let app: any;
   let db: any;
 
   beforeEach(async () => {
+    (authApiMock as any).reset();
     db = createFakeDb();
     const env = loadEnv({ NODE_ENV: "test" });
     const built = await buildApp(env);

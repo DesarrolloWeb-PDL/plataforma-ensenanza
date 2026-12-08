@@ -36,6 +36,13 @@
       "when": 1794000000001,
       "tag": "0004_assignment_created_by",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1794000000002,
+      "tag": "0006_add_auth_api_id",
+      "breakpoints": true
     }
   ]
 }

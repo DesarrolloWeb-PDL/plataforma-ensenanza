@@ -84,7 +84,7 @@ export interface Paginated<T> {
 export const roleSchema = z.enum(ROLES);
 export const registerSchema = z.object({
   email: z.string().email(),
-  password: z.string().min(8),
+  password: z.string().min(10),
   name: z.string().min(1),
   role: roleSchema.optional(),
   birthDate: z.string().date().nullable().optional(),

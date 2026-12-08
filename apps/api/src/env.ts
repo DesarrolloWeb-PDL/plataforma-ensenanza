@@ -18,6 +18,8 @@ const envSchema = z.object({
   JWT_REFRESH_SECRET: z.string().min(1).default("dev-refresh-secret-change-me"),
   JWT_ACCESS_TTL_SECONDS: z.coerce.number().int().positive().default(900),
   JWT_REFRESH_TTL_SECONDS: z.coerce.number().int().positive().default(604800),
+  // Standalone credential service (must share JWT_ACCESS_SECRET = auth-api JWT_SECRET)
+  AUTH_API_URL: z.string().url().default("http://localhost:4000"),
 });
 
 export type Env = z.infer<typeof envSchema>;

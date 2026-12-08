@@ -89,7 +89,7 @@ export default function AuthPage() {
         </label>
         <label>
           {t("password")}
-          <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} required minLength={8} />
+          <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} required minLength={10} />
         </label>
         {error ? <p style={{ color: "#900", fontWeight: 700 }}>{error}</p> : null}
         <button type="submit" disabled={loading}>

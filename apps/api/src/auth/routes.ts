@@ -15,8 +15,9 @@ import {
 
 import type { Env } from "../env";
 import { AuthContext, requireAuth, sendError } from "./rbac";
-import { hashPassword, verifyPassword } from "./password";
-import { signJwt, verifyJwt } from "./jwt";
+import { verifyPassword } from "./password";
+import { verifyAccessToken } from "./jwt";
+import { authApiLogin, authApiLogout, authApiRefresh, authApiRegister, AuthApiUnavailable } from "./authApiClient";
 
 function determineConsent(role: Role, birthDate: string | null): string {
   if (role !== "student") return "granted";
@@ -43,21 +44,6 @@ function toUser(row: typeof users.$inferSelect): User {
   };
 }
 
-function issueTokens(row: typeof users.$inferSelect, env: Env): AuthTokens {
-  return {
-    accessToken: signJwt(
-      { sub: row.id, role: row.role as Role, locale: row.locale, type: "access", consentStatus: row.consentStatus },
-      env.JWT_ACCESS_SECRET,
-      env.JWT_ACCESS_TTL_SECONDS,
-    ),
-    refreshToken: signJwt(
-      { sub: row.id, role: row.role as Role, locale: row.locale, type: "refresh", consentStatus: row.consentStatus },
-      env.JWT_REFRESH_SECRET,
-      env.JWT_REFRESH_TTL_SECONDS,
-    ),
-  };
-}
-
 export async function registerAuthRoutes(app: FastifyInstance, ctx: AuthContext): Promise<void> {
   const prefix = "/api/v1";
 
@@ -81,7 +67,35 @@ export async function registerAuthRoutes(app: FastifyInstance, ctx: AuthContext)
       return;
     }
 
-    const passwordHash = await hashPassword(password);
+    // Credentials are owned by the standalone auth-api service
+    // (server-to-server call; the browser never reaches it directly).
+    let registered;
+    try {
+      registered = await authApiRegister(ctx.env, { email, password, name });
+    } catch (err) {
+      if (err instanceof AuthApiUnavailable) {
+        sendError(reply, 503, ERROR_CODES.INTERNAL_ERROR, "El servicio de autenticación no está disponible");
+        return;
+      }
+      throw err;
+    }
+    if (!registered.ok) {
+      if (registered.code === "email_taken") {
+        sendError(reply, 409, ERROR_CODES.CONFLICT, "El correo ya está registrado");
+      } else if (registered.code === "validation_error") {
+        sendError(reply, 400, ERROR_CODES.VALIDATION_ERROR, "Datos de registro inválidos");
+      } else {
+        sendError(reply, 502, ERROR_CODES.INTERNAL_ERROR, "El servicio de autenticación no está disponible");
+      }
+      return;
+    }
+
+    const claims = verifyAccessToken(registered.tokens.accessToken, ctx.env.JWT_ACCESS_SECRET);
+    if (!claims) {
+      sendError(reply, 502, ERROR_CODES.INTERNAL_ERROR, "El servicio de autenticación no está disponible");
+      return;
+    }
+
     const [created] = await ctx.db
       .insert(users)
       .values({
@@ -90,7 +104,8 @@ export async function registerAuthRoutes(app: FastifyInstance, ctx: AuthContext)
         role: resolvedRole,
         locale: locale ?? "es",
         birthDate: birthDate ?? null,
-        passwordHash,
+        passwordHash: null, // passwords live in auth-api, never here
+        authApiId: claims.sub,
         consentStatus: determineConsent(resolvedRole, birthDate ?? null),
       })
       .returning();
@@ -100,7 +115,10 @@ export async function registerAuthRoutes(app: FastifyInstance, ctx: AuthContext)
       return;
     }
 
-    const tokens = issueTokens(created, ctx.env);
+    const tokens: AuthTokens = {
+      accessToken: registered.tokens.accessToken,
+      refreshToken: registered.tokens.refreshToken,
+    };
     ctx.posthog?.capture({ distinctId: created.id, event: "signup", properties: { role: resolvedRole } });
     reply.code(201).send({ data: { user: toUser(created), tokens } });
   });
@@ -118,17 +136,126 @@ export async function registerAuthRoutes(app: FastifyInstance, ctx: AuthContext)
 
     const { email, password } = parsed.data;
     const rows = await ctx.db.select().from(users).where(eq(users.email, email)).limit(1);
-    const user = rows[0];
-    if (!user?.passwordHash || !(await verifyPassword(password, user.passwordHash))) {
+    const local = rows[0];
+
+    let result;
+    try {
+      result = await authApiLogin(
+        ctx.env,
+        { email, password },
+        { ip: request.ip, userAgent: request.headers["user-agent"] },
+      );
+    } catch (err) {
+      if (err instanceof AuthApiUnavailable) {
+        sendError(reply, 503, ERROR_CODES.INTERNAL_ERROR, "El servicio de autenticación no está disponible");
+        return;
+      }
+      throw err;
+    }
+
+    let tokens: AuthTokens;
+    let authSub: string;
+    let nameFromAuth: string | null = null;
+
+    if (result.ok) {
+      const claims = verifyAccessToken(result.tokens.accessToken, ctx.env.JWT_ACCESS_SECRET);
+      if (!claims) {
+        sendError(reply, 502, ERROR_CODES.INTERNAL_ERROR, "El servicio de autenticación no está disponible");
+        return;
+      }
+      tokens = { accessToken: result.tokens.accessToken, refreshToken: result.tokens.refreshToken };
+      authSub = claims.sub;
+      const authUser = result.raw.user as { name?: unknown } | undefined;
+      if (typeof authUser?.name === "string" && authUser.name) nameFromAuth = authUser.name;
+    } else if (
+      result.code === "invalid_credentials" &&
+      local?.passwordHash &&
+      (await verifyPassword(password, local.passwordHash))
+    ) {
+      // Legacy bcrypt account: provision the credential owner in auth-api
+      // transparently on first login (no temp passwords, no SMTP needed).
+      let registered;
+      try {
+        registered = await authApiRegister(ctx.env, { email, password, name: local.name });
+      } catch (err) {
+        if (err instanceof AuthApiUnavailable) {
+          sendError(reply, 503, ERROR_CODES.INTERNAL_ERROR, "El servicio de autenticación no está disponible");
+          return;
+        }
+        throw err;
+      }
+      if (!registered.ok) {
+        if (registered.code === "validation_error") {
+          sendError(
+            reply,
+            400,
+            ERROR_CODES.VALIDATION_ERROR,
+            "La contraseña debe tener al menos 10 caracteres; contacta soporte para actualizarla",
+          );
+        } else {
+          sendError(reply, 401, ERROR_CODES.UNAUTHORIZED, "Correo o contraseña inválidos");
+        }
+        return;
+      }
+      const claims = verifyAccessToken(registered.tokens.accessToken, ctx.env.JWT_ACCESS_SECRET);
+      if (!claims) {
+        sendError(reply, 502, ERROR_CODES.INTERNAL_ERROR, "El servicio de autenticación no está disponible");
+        return;
+      }
+      tokens = { accessToken: registered.tokens.accessToken, refreshToken: registered.tokens.refreshToken };
+      authSub = claims.sub;
+      await ctx.db
+        .update(users)
+        .set({ authApiId: authSub, passwordHash: null, updatedAt: new Date() })
+        .where(eq(users.id, local.id));
+    } else if (result.code === "rate_limited") {
+      sendError(reply, 429, ERROR_CODES.UNAUTHORIZED, "Demasiados intentos, inténtalo más tarde");
+      return;
+    } else {
       sendError(reply, 401, ERROR_CODES.UNAUTHORIZED, "Correo o contraseña inválidos");
       return;
     }
-    if (user.consentStatus === "suspended" || user.consentStatus === "revoked") {
+
+    // Resolve the local domain profile; provision a default one for
+    // auth-api accounts that were created without a platform profile.
+    let profile = local;
+    if (!profile) {
+      const bySub = await ctx.db.select().from(users).where(eq(users.authApiId, authSub)).limit(1);
+      profile = bySub[0];
+    }
+    if (!profile) {
+      const [created] = await ctx.db
+        .insert(users)
+        .values({
+          email,
+          name: nameFromAuth ?? email,
+          role: "student",
+          locale: "es",
+          passwordHash: null,
+          authApiId: authSub,
+          consentStatus: determineConsent("student", null),
+        })
+        .returning();
+      profile = created;
+    } else if (!profile.authApiId) {
+      await ctx.db
+        .update(users)
+        .set({ authApiId: authSub, updatedAt: new Date() })
+        .where(eq(users.id, profile.id));
+      profile = { ...profile, authApiId: authSub };
+    }
+
+    if (!profile) {
+      sendError(reply, 500, ERROR_CODES.INTERNAL_ERROR, "No se pudo crear el usuario");
+      return;
+    }
+
+    if (profile.consentStatus === "suspended" || profile.consentStatus === "revoked") {
       sendError(reply, 403, ERROR_CODES.FORBIDDEN, "La cuenta de usuario está suspendida");
       return;
     }
 
-    reply.send({ data: { user: toUser(user), tokens: issueTokens(user, ctx.env) } });
+    reply.send({ data: { user: toUser(profile), tokens } });
   });
 
   app.post(`${prefix}/auth/refresh`, async (request, reply) => {
@@ -142,25 +269,49 @@ export async function registerAuthRoutes(app: FastifyInstance, ctx: AuthContext)
       return;
     }
 
-    const payload = verifyJwt(parsed.data.refreshToken, ctx.env.JWT_REFRESH_SECRET);
-    if (!payload || payload.type !== "refresh") {
+    // Opaque refresh token owned by auth-api: rotate server-side.
+    let result;
+    try {
+      result = await authApiRefresh(ctx.env, parsed.data.refreshToken);
+    } catch (err) {
+      if (err instanceof AuthApiUnavailable) {
+        sendError(reply, 503, ERROR_CODES.INTERNAL_ERROR, "El servicio de autenticación no está disponible");
+        return;
+      }
+      throw err;
+    }
+    if (!result.ok) {
       sendError(reply, 401, ERROR_CODES.UNAUTHORIZED, "Token de actualización inválido o expirado");
       return;
     }
 
-    const rows = await ctx.db.select().from(users).where(eq(users.id, payload.sub)).limit(1);
+    const claims = verifyAccessToken(result.tokens.accessToken, ctx.env.JWT_ACCESS_SECRET);
+    if (!claims) {
+      sendError(reply, 502, ERROR_CODES.INTERNAL_ERROR, "El servicio de autenticación no está disponible");
+      return;
+    }
+
+    const rows = await ctx.db.select().from(users).where(eq(users.authApiId, claims.sub)).limit(1);
     const user = rows[0];
     if (!user || user.consentStatus === "suspended" || user.consentStatus === "revoked") {
       sendError(reply, 401, ERROR_CODES.UNAUTHORIZED, "El usuario no está activo");
       return;
     }
 
-    reply.send({ data: { user: toUser(user), tokens: issueTokens(user, ctx.env) } });
+    const tokens: AuthTokens = {
+      accessToken: result.tokens.accessToken,
+      refreshToken: result.tokens.refreshToken,
+    };
+    reply.send({ data: { user: toUser(user), tokens } });
   });
 
   app.post(`${prefix}/auth/logout`, async (request, reply) => {
     await requireAuth(request, reply, ctx);
     if (reply.sent) return;
+    const body = request.body as { refreshToken?: string } | undefined;
+    if (typeof body?.refreshToken === "string" && body.refreshToken) {
+      await authApiLogout(ctx.env, body.refreshToken); // best-effort
+    }
     reply.code(204).send();
   });
 

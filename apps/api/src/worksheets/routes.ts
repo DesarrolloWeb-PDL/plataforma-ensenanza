@@ -8,7 +8,8 @@ import {
   worksheetUpdateSchema,
 } from "@plataforma/shared";
 import type { StorageProvider } from "@plataforma/storage";
-import { verifyJwt } from "../auth/jwt";
+import { users } from "@plataforma/db";
+import { verifyAccessToken } from "../auth/jwt";
 import { AuthContext, requireAuth, sendError } from "../auth/rbac";
 import { idParamSchema } from "../tracks/schemas";
 
@@ -18,12 +19,14 @@ function isTeacherOrAdmin(role?: string): boolean {
   return role === "teacher" || role === "admin";
 }
 
-function tryRole(request: FastifyRequest, ctx: AuthContext): string | undefined {
+async function tryRole(request: FastifyRequest, ctx: AuthContext): Promise<string | undefined> {
   const authorization = request.headers.authorization;
   if (typeof authorization !== "string" || !authorization.startsWith("Bearer ")) return undefined;
   const token = authorization.slice("Bearer ".length).trim();
-  const payload = verifyJwt(token, ctx.env.JWT_ACCESS_SECRET);
-  return payload?.role;
+  const claims = verifyAccessToken(token, ctx.env.JWT_ACCESS_SECRET);
+  if (!claims || !ctx.db) return undefined;
+  const rows = await ctx.db.select().from(users).where(eq(users.authApiId, claims.sub)).limit(1);
+  return rows[0]?.role;
 }
 
 function toWorksheet(row: typeof worksheets.$inferSelect, includeAnswerKey: boolean) {
@@ -50,7 +53,7 @@ export async function registerWorksheetsRoutes(app: FastifyInstance, ctx: Ctx): 
     let rows = await ctx.db.select().from(worksheets);
     if (q.trackId) rows = rows.filter((r) => r.trackId === q.trackId);
     if (q.lessonId) rows = rows.filter((r) => r.lessonId === q.lessonId);
-    const includeAnswerKey = isTeacherOrAdmin(tryRole(request, ctx));
+    const includeAnswerKey = isTeacherOrAdmin(await tryRole(request, ctx));
     reply.send({ data: rows.map((r) => toWorksheet(r, includeAnswerKey)) });
   });
 
@@ -70,7 +73,7 @@ export async function registerWorksheetsRoutes(app: FastifyInstance, ctx: Ctx): 
       sendError(reply, 404, ERROR_CODES.NOT_FOUND, "Hoja de trabajo no encontrada");
       return;
     }
-    const includeAnswerKey = isTeacherOrAdmin(tryRole(request, ctx));
+    const includeAnswerKey = isTeacherOrAdmin(await tryRole(request, ctx));
     reply.send({ data: toWorksheet(worksheet, includeAnswerKey) });
   });
 

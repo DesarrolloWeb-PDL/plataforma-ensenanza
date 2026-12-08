@@ -25,6 +25,9 @@ export const users = pgTable(
     locale: text("locale").notNull().default("es"),
     birthDate: date("birth_date"),
     passwordHash: text("password_hash"),
+    // Credential owner: id of the user in the standalone auth-api service.
+    // Null until the account is linked (existing users link on first login).
+    authApiId: text("auth_api_id").unique(),
     consentStatus: text("consent_status").notNull().default("pending"),
     parentUserId: uuid("parent_user_id").references((): AnyPgColumn => users.id, { onDelete: "set null" }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
