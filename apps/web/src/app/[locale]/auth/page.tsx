@@ -96,6 +96,26 @@ export default function AuthPage() {
           {loading ? t("loading") : mode === "login" ? t("submitLogin") : t("submitRegister")}
         </button>
       </form>
+      <div style={{ maxWidth: 420, marginTop: "1rem", display: "grid", gap: "0.5rem" }}>
+        <button
+          type="button"
+          onClick={() => {
+            window.location.href = `${API_BASE}/auth/oauth/google`;
+          }}
+          style={{ padding: "0.6rem" }}
+        >
+          {t("oauthGoogle")}
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            window.location.href = `${API_BASE}/auth/oauth/facebook`;
+          }}
+          style={{ padding: "0.6rem" }}
+        >
+          {t("oauthFacebook")}
+        </button>
+      </div>
       <p style={{ marginTop: "1rem" }}>
         {mode === "login" ? t("noAccount") : t("hasAccount")}{" "}
         <button

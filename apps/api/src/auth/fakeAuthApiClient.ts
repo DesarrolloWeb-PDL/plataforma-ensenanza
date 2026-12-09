@@ -42,6 +42,7 @@ function signAccessToken(env: FakeEnv, sub: string, email: string): string {
 export function createFakeAuthApiClient() {
   const accounts = new Map<string, { password: string; name?: string | undefined }>();
   const refreshes = new Map<string, string>(); // refreshToken -> email
+  const accessTokens = new Map<string, string>(); // accessToken -> email
   let seq = 0;
 
   function tokensFor(env: FakeEnv, email: string, name?: string) {
@@ -49,6 +50,7 @@ export function createFakeAuthApiClient() {
     const accessToken = signAccessToken(env, sub, email);
     const refreshToken = `fake-rt-${++seq}`;
     refreshes.set(refreshToken, email);
+    accessTokens.set(accessToken, email);
     return { accessToken, refreshToken };
   }
 
@@ -57,6 +59,7 @@ export function createFakeAuthApiClient() {
     reset(): void {
       accounts.clear();
       refreshes.clear();
+      accessTokens.clear();
       seq = 0;
     },
 
@@ -100,6 +103,12 @@ export function createFakeAuthApiClient() {
 
     async authApiLogout(_env: FakeEnv, refreshToken: string): Promise<void> {
       refreshes.delete(refreshToken);
+    },
+
+    async authApiMe(_env: FakeEnv, accessToken: string) {
+      const email = accessTokens.get(accessToken);
+      if (!email) return { name: null, email: null };
+      return { name: accounts.get(email)?.name ?? null, email };
     },
 
     AuthApiUnavailable,

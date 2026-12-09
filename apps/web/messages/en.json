@@ -71,7 +71,11 @@
     "noAccount": "Don't have an account?",
     "hasAccount": "Already have an account?",
     "signup": "Sign up",
-    "signin": "Sign in"
+    "signin": "Sign in",
+    "oauthGoogle": "Continue with Google",
+    "oauthFacebook": "Continue with Facebook",
+    "oauthPending": "Completing sign in...",
+    "oauthError": "Could not complete sign in"
   },
   "stats": {
     "title": "Public statistics",

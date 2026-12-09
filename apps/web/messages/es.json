@@ -84,6 +84,10 @@
     "noAccount": "¿No tenés cuenta?",
     "hasAccount": "¿Ya tenés cuenta?",
     "signup": "Registrate",
-    "signin": "Iniciá sesión"
+    "signin": "Iniciá sesión",
+    "oauthGoogle": "Continuar con Google",
+    "oauthFacebook": "Continuar con Facebook",
+    "oauthPending": "Completando inicio de sesión...",
+    "oauthError": "No se pudo completar el inicio de sesión"
   }
 }

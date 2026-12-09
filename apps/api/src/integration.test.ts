@@ -122,4 +122,51 @@ describe("api integration (fake db)", () => {
     });
     expect(res.statusCode).toBe(403);
   });
+
+  it("oauth start redirects to auth-api for known providers", async () => {
+    const ok = await app.inject({ method: "GET", url: "/api/v1/auth/oauth/google" });
+    expect(ok.statusCode).toBe(302);
+    expect(String(ok.headers.location)).toContain("/auth/google");
+    const fb = await app.inject({ method: "GET", url: "/api/v1/auth/oauth/facebook" });
+    expect(fb.statusCode).toBe(302);
+    expect(String(fb.headers.location)).toContain("/auth/facebook");
+    const bad = await app.inject({ method: "GET", url: "/api/v1/auth/oauth/twitter" });
+    expect(bad.statusCode).toBe(404);
+  });
+
+  it("oauth: provisions and links a local profile from auth-api tokens", async () => {
+    const env = loadEnv({ NODE_ENV: "test" });
+    const authApi = authApiMock as any;
+    const reg = await authApi.authApiRegister(env, { email: "oauth@b.com", password: "longenough", name: "OAuth User" });
+    expect(reg.ok).toBe(true);
+
+    const res = await app.inject({
+      method: "POST",
+      url: "/api/v1/auth/oauth",
+      payload: { accessToken: reg.tokens.accessToken, refreshToken: reg.tokens.refreshToken },
+    });
+    expect(res.statusCode).toBe(200);
+    const data = res.json().data;
+    expect(data.user.email).toBe("oauth@b.com");
+    expect(data.user.name).toBe("OAuth User");
+    expect(data.tokens.accessToken).toBe(reg.tokens.accessToken);
+
+    // the linked profile accepts the token on protected routes
+    const me = await app.inject({
+      method: "GET",
+      url: "/api/v1/me",
+      headers: { authorization: `Bearer ${data.tokens.accessToken}` },
+    });
+    expect(me.statusCode).toBe(200);
+    expect(me.json().data.user.email).toBe("oauth@b.com");
+  });
+
+  it("oauth: rejects tampered tokens", async () => {
+    const res = await app.inject({
+      method: "POST",
+      url: "/api/v1/auth/oauth",
+      payload: { accessToken: "not.a.jwt", refreshToken: "rt" },
+    });
+    expect(res.statusCode).toBe(401);
+  });
 });

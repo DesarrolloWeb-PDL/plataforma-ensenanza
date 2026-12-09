@@ -17,7 +17,7 @@ import type { Env } from "../env";
 import { AuthContext, requireAuth, sendError } from "./rbac";
 import { verifyPassword } from "./password";
 import { verifyAccessToken } from "./jwt";
-import { authApiLogin, authApiLogout, authApiRefresh, authApiRegister, AuthApiUnavailable } from "./authApiClient";
+import { authApiLogin, authApiLogout, authApiMe, authApiRefresh, authApiRegister, AuthApiUnavailable } from "./authApiClient";
 
 function determineConsent(role: Role, birthDate: string | null): string {
   if (role !== "student") return "granted";
@@ -313,6 +313,100 @@ export async function registerAuthRoutes(app: FastifyInstance, ctx: AuthContext)
       await authApiLogout(ctx.env, body.refreshToken); // best-effort
     }
     reply.code(204).send();
+  });
+
+  // OAuth start: browser navigates here, we redirect to auth-api's consent
+  // flow. auth-api then redirects back to FRONTEND_URL/oauth/callback with
+  // the tokens in the URL fragment; that page calls POST /auth/oauth.
+  app.get<{ Params: { provider: string } }>(
+    `${prefix}/auth/oauth/:provider`,
+    async (request, reply) => {
+      const { provider } = request.params;
+      if (provider !== "google" && provider !== "facebook") {
+        sendError(reply, 404, ERROR_CODES.NOT_FOUND, "Proveedor no soportado");
+        return;
+      }
+      reply.redirect(`${ctx.env.AUTH_API_URL}/auth/${provider}`);
+    },
+  );
+
+  // Link OAuth tokens issued by auth-api to the local domain profile.
+  app.post(`${prefix}/auth/oauth`, async (request, reply) => {
+    const body = request.body as { accessToken?: unknown; refreshToken?: unknown } | undefined;
+    if (typeof body?.accessToken !== "string" || typeof body?.refreshToken !== "string") {
+      sendError(reply, 400, ERROR_CODES.VALIDATION_ERROR, "Datos de autenticación inválidos");
+      return;
+    }
+    const claims = verifyAccessToken(body.accessToken, ctx.env.JWT_ACCESS_SECRET);
+    if (!claims) {
+      sendError(reply, 401, ERROR_CODES.UNAUTHORIZED, "Token de acceso inválido o expirado");
+      return;
+    }
+    if (!ctx.db) {
+      sendError(reply, 503, ERROR_CODES.INTERNAL_ERROR, "La base de datos no está configurada");
+      return;
+    }
+
+    const authSub = claims.sub;
+    const rows = await ctx.db.select().from(users).where(eq(users.authApiId, authSub)).limit(1);
+    let profile = rows[0];
+
+    if (!profile) {
+      // Same email already has a local account: link it (the OAuth provider
+      // just verified ownership of that address).
+      const byEmail = await ctx.db.select().from(users).where(eq(users.email, claims.email)).limit(1);
+      const existing = byEmail[0];
+      if (existing) {
+        await ctx.db
+          .update(users)
+          .set({ authApiId: authSub, updatedAt: new Date() })
+          .where(eq(users.id, existing.id));
+        profile = { ...existing, authApiId: authSub };
+      } else {
+        // First OAuth login: provision the default domain profile.
+        let displayName: string;
+        const fallbackName = claims.email.split("@")[0] ?? claims.email;
+        try {
+          const me = await authApiMe(ctx.env, body.accessToken);
+          displayName = me.name ?? fallbackName;
+        } catch (err) {
+          if (err instanceof AuthApiUnavailable) {
+            displayName = fallbackName;
+          } else {
+            throw err;
+          }
+        }
+        const [created] = await ctx.db
+          .insert(users)
+          .values({
+            email: claims.email,
+            name: displayName,
+            role: "student",
+            locale: "es",
+            passwordHash: null, // credentials live in auth-api
+            authApiId: authSub,
+            consentStatus: determineConsent("student", null),
+          })
+          .returning();
+        profile = created;
+      }
+    }
+
+    if (!profile) {
+      sendError(reply, 500, ERROR_CODES.INTERNAL_ERROR, "No se pudo crear el usuario");
+      return;
+    }
+
+    if (profile.consentStatus === "suspended" || profile.consentStatus === "revoked") {
+      sendError(reply, 403, ERROR_CODES.FORBIDDEN, "La cuenta de usuario está suspendida");
+      return;
+    }
+
+    const tokens: AuthTokens = {
+      accessToken: body.accessToken,
+      refreshToken: body.refreshToken,
+    };
+    reply.send({ data: { user: toUser(profile), tokens } });
   });
 
   app.get(`${prefix}/me`, async (request, reply) => {

@@ -118,3 +118,28 @@ export async function authApiLogout(env: Env, refreshToken: string): Promise<voi
     // best-effort: the access token expires on its own regardless
   }
 }
+
+/** GET /me — profile of the token's owner (used to provision OAuth profiles). */
+export async function authApiMe(
+  env: Env,
+  accessToken: string,
+): Promise<{ name: string | null; email: string | null }> {
+  let res: Response;
+  try {
+    res = await fetch(`${env.AUTH_API_URL}/me`, {
+      headers: { Authorization: `Bearer ${accessToken}` },
+    });
+  } catch {
+    throw new AuthApiUnavailable();
+  }
+  if (!res.ok) return { name: null, email: null };
+  try {
+    const json = (await res.json()) as { name?: unknown; email?: unknown };
+    return {
+      name: typeof json.name === "string" && json.name ? json.name : null,
+      email: typeof json.email === "string" && json.email ? json.email : null,
+    };
+  } catch {
+    return { name: null, email: null };
+  }
+}

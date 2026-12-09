@@ -71,7 +71,11 @@
     "noAccount": "Não tem conta?",
     "hasAccount": "Já tem conta?",
     "signup": "Cadastre-se",
-    "signin": "Entre"
+    "signin": "Entre",
+    "oauthGoogle": "Continuar com Google",
+    "oauthFacebook": "Continuar com Facebook",
+    "oauthPending": "Concluindo o início de sessão...",
+    "oauthError": "Não foi possível concluir o início de sessão"
   },
   "stats": {
     "title": "Estatísticas públicas",
